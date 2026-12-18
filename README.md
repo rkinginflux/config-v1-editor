@@ -12,6 +12,7 @@ Interactive configuration management UI for InfluxDB Enterprise v1 clusters runn
 - **Safety** — preflight validation, staged changes, discard individual or all, no direct writes
 - **Modern UI** — React + TypeScript, responsive layout, dark theme, keyboard-friendly search
 - **Reindex runbook** — live preflight, PVC/pod discovery, and generated per-node maintenance commands
+- **Reindex execution** — typed-confirmation guarded job with live progress and automatic scale-up
 
 ## Architecture
 
@@ -25,6 +26,8 @@ Browser
                         ├─ GET  /api/config/meta   → reads influxdb-enterprise-v1-meta ConfigMap
                         ├─ GET  /api/config/data   → reads influxdb-enterprise-v1-data ConfigMap
                         ├─ GET  /api/reindex/status → read-only reindex preflight and PVC/pod discovery
+                        ├─ POST /api/reindex/run     → starts a confirmed reindex job
+                        ├─ GET  /api/reindex/job      → reindex progress and logs
                         ├─ PUT  /api/config/*/update  → stages a change
                         ├─ POST /api/config/*/preflight → validates a change set
                         ├─ POST /api/config/*/apply   → writes ConfigMap
@@ -113,5 +116,7 @@ The service account has read/write on these ConfigMaps in the `v1-enterprise` na
 - `influxdb-enterprise-v1-data`
 
 Read access to the `influxdb-license` secret, and patch access to the Meta and Data
-StatefulSets. The Reindex view also requires read-only access to pods and
-persistentvolumeclaims in `v1-enterprise`. See `deploy.yaml` for the exact rules.
+StatefulSets. The Reindex view also needs pod create/delete, pod log read, and PVC
+read access in `v1-enterprise`. Reindex execution is guarded by a typed `REINDEX`
+confirmation and a single-run lock; maintenance pods never mount the host filesystem
+or use a service account token. See `deploy.yaml` for the exact rules.

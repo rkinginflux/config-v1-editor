@@ -51,10 +51,14 @@ rules:
 - apiGroups: ["apps"]
   resources: ["statefulsets"]
   verbs: ["list", "watch"]
-# Read data pods and PVCs for reindex planning
+# Reindex planning and execution. Pod create/delete is restricted to the
+# maintenance workflow in code; no exec or hostPath access is granted.
 - apiGroups: [""]
   resources: ["pods"]
-  verbs: ["get", "list", "watch"]
+  verbs: ["get", "list", "watch", "create", "delete"]
+- apiGroups: [""]
+  resources: ["pods/log"]
+  verbs: ["get"]
 - apiGroups: [""]
   resources: ["persistentvolumeclaims"]
   verbs: ["get", "list", "watch"]
@@ -117,7 +121,7 @@ spec:
       - name: ghcr-pull-secret
       containers:
       - name: config-v1
-        image: ghcr.io/rkinginflux/config-v1-editor@sha256:d6d66e3060bc640f6b07b77f98e19d0ad5999b35e3fbb32d143e35ad67c49c01
+        image: ghcr.io/rkinginflux/config-v1-editor@sha256:3963b9bb34c6accfbf644a0ba791a31ef6778931ea21a16a4c46d7e96657112b
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 770

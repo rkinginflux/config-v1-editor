@@ -116,6 +116,38 @@ type ReindexStatus struct {
 	GeneratedAt      string            `json:"generatedAt"`
 }
 
+type ReindexRunRequest struct {
+	Confirmation string `json:"confirmation"`
+	CleanIndexes bool   `json:"cleanIndexes"`
+}
+
+type ReindexJobNode struct {
+	Ordinal int    `json:"ordinal"`
+	PVC     string `json:"pvc"`
+	PodName string `json:"podName"`
+	State   string `json:"state"`
+	Message string `json:"message"`
+	Logs    string `json:"logs"`
+}
+
+type ReindexJob struct {
+	ID               string           `json:"id"`
+	State            string           `json:"state"`
+	Phase            string           `json:"phase"`
+	Message          string           `json:"message"`
+	Error            string           `json:"error,omitempty"`
+	StartedAt        string           `json:"startedAt"`
+	FinishedAt       string           `json:"finishedAt,omitempty"`
+	OriginalReplicas int              `json:"originalReplicas"`
+	CleanIndexes     bool             `json:"cleanIndexes"`
+	Nodes            []ReindexJobNode `json:"nodes"`
+}
+
+var (
+	reindexJobMu sync.Mutex
+	reindexJob   *ReindexJob
+)
+
 type K8sConnection struct {
 	Mode          string
 	APIServer     string
@@ -1371,22 +1403,24 @@ type k8sReindexStatefulSet struct {
 	} `json:"status"`
 }
 
+type k8sReindexPod struct {
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+	Spec struct {
+		NodeName string `json:"nodeName"`
+	} `json:"spec"`
+	Status struct {
+		Phase      string `json:"phase"`
+		Conditions []struct {
+			Type   string `json:"type"`
+			Status string `json:"status"`
+		} `json:"conditions"`
+	} `json:"status"`
+}
+
 type k8sReindexPodList struct {
-	Items []struct {
-		Metadata struct {
-			Name string `json:"name"`
-		} `json:"metadata"`
-		Spec struct {
-			NodeName string `json:"nodeName"`
-		} `json:"spec"`
-		Status struct {
-			Phase      string `json:"phase"`
-			Conditions []struct {
-				Type   string `json:"type"`
-				Status string `json:"status"`
-			} `json:"conditions"`
-		} `json:"status"`
-	} `json:"items"`
+	Items []k8sReindexPod `json:"items"`
 }
 
 type k8sReindexPVCList struct {
@@ -1444,26 +1478,18 @@ func findReindexPVC(pvcNames []string, statefulSet string, ordinal int) string {
 	return ""
 }
 
-func reindexStatusHandler(w http.ResponseWriter, r *http.Request) {
-	conn, err := getConnection()
-	if err != nil {
-		http.Error(w, err.Error(), 400)
-		return
-	}
-
+func buildReindexStatus(conn *K8sConnection) (ReindexStatus, error) {
 	namespace := conn.Targets.Namespace
 	statefulSet := conn.Targets.DataStatefulSet
 	path := fmt.Sprintf("/apis/apps/v1/namespaces/%s/statefulsets/%s", namespace, statefulSet)
 	body, _, err := k8sRequest(conn, http.MethodGet, path, nil)
 	if err != nil {
-		http.Error(w, "failed to read data StatefulSet: "+err.Error(), 500)
-		return
+		return ReindexStatus{}, fmt.Errorf("failed to read data StatefulSet: %w", err)
 	}
 
 	var sts k8sReindexStatefulSet
 	if err := json.Unmarshal(body, &sts); err != nil {
-		http.Error(w, "failed to parse data StatefulSet: "+err.Error(), 500)
-		return
+		return ReindexStatus{}, fmt.Errorf("failed to parse data StatefulSet: %w", err)
 	}
 
 	status := ReindexStatus{
@@ -1672,7 +1698,623 @@ func reindexStatusHandler(w http.ResponseWriter, r *http.Request) {
 		Detail: "The Kubernetes draft scales the data StatefulSet to zero. This stops all data nodes and causes write/query downtime.",
 	})
 
+	return status, nil
+}
+
+func reindexStatusHandler(w http.ResponseWriter, r *http.Request) {
+	conn, err := getConnection()
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	status, err := buildReindexStatus(conn)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
 	json.NewEncoder(w).Encode(status)
+}
+
+func reindexJobSnapshot() *ReindexJob {
+	reindexJobMu.Lock()
+	defer reindexJobMu.Unlock()
+	if reindexJob == nil {
+		return nil
+	}
+	copyJob := *reindexJob
+	copyJob.Nodes = append([]ReindexJobNode(nil), reindexJob.Nodes...)
+	return &copyJob
+}
+
+func updateReindexJob(fn func(*ReindexJob)) {
+	reindexJobMu.Lock()
+	defer reindexJobMu.Unlock()
+	if reindexJob != nil {
+		fn(reindexJob)
+	}
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func setINIValue(raw, section, key, value string) string {
+	lines := strings.Split(raw, "\n")
+	sectionHeader := "[" + section + "]"
+	sectionStart := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == sectionHeader {
+			sectionStart = i
+			break
+		}
+	}
+
+	if sectionStart < 0 {
+		if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) != "" {
+			lines = append(lines, "")
+		}
+		lines = append(lines, sectionHeader, "  "+key+" = "+quoteValue(value, ""))
+		return strings.Join(lines, "\n")
+	}
+
+	insertAt := sectionStart + 1
+	for i := sectionStart + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "[") {
+			break
+		}
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		eq := strings.Index(lines[i], "=")
+		if eq < 0 {
+			continue
+		}
+		if strings.TrimSpace(lines[i][:eq]) == key {
+			indent := lines[i][:len(lines[i])-len(strings.TrimLeft(lines[i], " \t"))]
+			lines[i] = indent + key + " = " + quoteValue(value, strings.TrimSpace(lines[i][eq+1:]))
+			return strings.Join(lines, "\n")
+		}
+		insertAt = i + 1
+	}
+
+	newLine := "  " + key + " = " + quoteValue(value, "")
+	lines = append(lines[:insertAt], append([]string{newLine}, lines[insertAt:]...)...)
+	return strings.Join(lines, "\n")
+}
+
+var reindexBytePattern = regexp.MustCompile(`(?i)^\s*([0-9]+(?:\.[0-9]+)?)\s*([kmgt]?i?b?)?\s*$`)
+
+func parseReindexBytes(value string) (int64, bool) {
+	match := reindexBytePattern.FindStringSubmatch(value)
+	if match == nil {
+		return 0, false
+	}
+	amount, err := strconv.ParseFloat(match[1], 64)
+	if err != nil {
+		return 0, false
+	}
+	unit := strings.ToLower(match[2])
+	power := 0
+	switch {
+	case strings.HasPrefix(unit, "k"):
+		power = 1
+	case strings.HasPrefix(unit, "m"):
+		power = 2
+	case strings.HasPrefix(unit, "g"):
+		power = 3
+	case strings.HasPrefix(unit, "t"):
+		power = 4
+	}
+	multiplier := int64(1)
+	for i := 0; i < power; i++ {
+		multiplier *= 1024
+	}
+	return int64(amount * float64(multiplier)), true
+}
+
+func applyReindexConfig(conn *K8sConnection) error {
+	data, err := getConfigMap(conn, conn.Targets.DataConfigMap)
+	if err != nil {
+		return fmt.Errorf("read data ConfigMap: %w", err)
+	}
+	raw := data[conn.Targets.DataConfigKey]
+	current := reindexConfigValues(raw)
+	settings := []struct {
+		key   string
+		value string
+	}{
+		{"index-version", "tsi1"},
+		{"cache-max-memory-size", firstNonEmpty(current["cache-max-memory-size"], "1000000000")},
+		{"cache-snapshot-memory-size", firstNonEmpty(current["cache-snapshot-memory-size"], "26214400")},
+		{"max-index-log-file-size", firstNonEmpty(current["max-index-log-file-size"], "128k")},
+	}
+	for _, setting := range settings {
+		raw = setINIValue(raw, "data", setting.key, setting.value)
+	}
+	if err := updateConfigMap(conn, conn.Targets.DataConfigMap, map[string]string{
+		conn.Targets.DataConfigKey: raw,
+	}); err != nil {
+		return fmt.Errorf("update data ConfigMap: %w", err)
+	}
+	return nil
+}
+
+func scaleReindexStatefulSet(conn *K8sConnection, name string, replicas int) error {
+	payload, _ := json.Marshal(map[string]interface{}{
+		"spec": map[string]interface{}{"replicas": replicas},
+	})
+	path := fmt.Sprintf(
+		"/apis/apps/v1/namespaces/%s/statefulsets/%s/scale",
+		conn.Targets.Namespace,
+		name,
+	)
+	_, _, err := k8sRequest(conn, http.MethodPatch, path, payload)
+	return err
+}
+
+func listReindexPods(conn *K8sConnection) (k8sReindexPodList, error) {
+	body, _, err := k8sRequest(
+		conn,
+		http.MethodGet,
+		fmt.Sprintf("/api/v1/namespaces/%s/pods", conn.Targets.Namespace),
+		nil,
+	)
+	var pods k8sReindexPodList
+	if err != nil {
+		return pods, err
+	}
+	if err := json.Unmarshal(body, &pods); err != nil {
+		return pods, err
+	}
+	return pods, nil
+}
+
+func waitForReindexPodsGone(conn *K8sConnection, statefulSet string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		pods, err := listReindexPods(conn)
+		if err != nil {
+			return err
+		}
+		remaining := 0
+		for _, pod := range pods.Items {
+			if strings.HasPrefix(pod.Metadata.Name, statefulSet+"-") {
+				remaining++
+			}
+		}
+		if remaining == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for %d data pod(s) to stop", remaining)
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
+func waitForReindexStatefulSetReady(
+	conn *K8sConnection,
+	name string,
+	replicas int,
+	timeout time.Duration,
+) error {
+	if replicas == 0 {
+		return nil
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		body, _, err := k8sRequest(
+			conn,
+			http.MethodGet,
+			fmt.Sprintf("/apis/apps/v1/namespaces/%s/statefulsets/%s", conn.Targets.Namespace, name),
+			nil,
+		)
+		if err == nil {
+			var sts k8sReindexStatefulSet
+			if json.Unmarshal(body, &sts) == nil && sts.Status.ReadyReplicas >= replicas {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for %s to become ready", name)
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
+func reindexMountPath(relativePath string) string {
+	relativePath = strings.Trim(relativePath, "/")
+	if relativePath == "" || relativePath == "." {
+		return "/data"
+	}
+	return "/data/" + relativePath
+}
+
+func createReindexMaintenancePod(
+	conn *K8sConnection,
+	plan ReindexStatus,
+	node ReindexNode,
+	podName string,
+	cleanIndexes bool,
+) error {
+	dataPath := reindexMountPath(plan.DataRelativePath)
+	walPath := reindexMountPath(plan.WalRelativePath)
+	cacheSize := int64(1000000000)
+	if value, ok := parseReindexBytes(plan.Config["cache-max-memory-size"]); ok {
+		cacheSize = value
+	}
+	logSize := int64(131072)
+	if value, ok := parseReindexBytes(plan.Config["max-index-log-file-size"]); ok {
+		logSize = value
+	}
+
+	script := "set -e\n"
+	if cleanIndexes {
+		script += fmt.Sprintf("find %s -type d -name _series -prune -exec rm -rf {} +\n", shellQuote(dataPath))
+		script += fmt.Sprintf("find %s -type d -name index -prune -exec rm -rf {} +\n", shellQuote(dataPath))
+	}
+	script += fmt.Sprintf(
+		"echo y | influx_inspect buildtsi -max-cache-size %d -max-log-file-size %d -datadir %s -waldir %s\n",
+		cacheSize,
+		logSize,
+		shellQuote(dataPath),
+		shellQuote(walPath),
+	)
+
+	pod := map[string]interface{}{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata": map[string]interface{}{
+			"name":      podName,
+			"namespace": conn.Targets.Namespace,
+			"labels": map[string]string{
+				"app":           "config-v1-reindex",
+				"reindex-owner": "config-v1",
+			},
+		},
+		"spec": map[string]interface{}{
+			"restartPolicy":                "Never",
+			"automountServiceAccountToken": false,
+			"securityContext": map[string]interface{}{
+				"runAsUser": 0,
+			},
+			"containers": []map[string]interface{}{
+				{
+					"name":            "maintenance",
+					"image":           plan.Image,
+					"imagePullPolicy": "IfNotPresent",
+					"command":         []string{"/bin/sh", "-c"},
+					"args":            []string{script},
+					"volumeMounts": []map[string]string{
+						{"name": "data", "mountPath": "/data"},
+					},
+				},
+			},
+			"volumes": []map[string]interface{}{
+				{
+					"name": "data",
+					"persistentVolumeClaim": map[string]string{
+						"claimName": node.PVC,
+					},
+				},
+			},
+		},
+	}
+	payload, _ := json.Marshal(pod)
+	_, _, err := k8sRequest(
+		conn,
+		http.MethodPost,
+		fmt.Sprintf("/api/v1/namespaces/%s/pods", conn.Targets.Namespace),
+		payload,
+	)
+	return err
+}
+
+func waitForReindexMaintenancePod(
+	conn *K8sConnection,
+	name string,
+	timeout time.Duration,
+	onPhase func(string),
+) error {
+	deadline := time.Now().Add(timeout)
+	lastPhase := ""
+	for {
+		body, _, err := k8sRequest(
+			conn,
+			http.MethodGet,
+			fmt.Sprintf("/api/v1/namespaces/%s/pods/%s", conn.Targets.Namespace, name),
+			nil,
+		)
+		if err != nil {
+			return err
+		}
+		var pod k8sReindexPod
+		if err := json.Unmarshal(body, &pod); err != nil {
+			return err
+		}
+		if pod.Status.Phase != lastPhase {
+			lastPhase = pod.Status.Phase
+			if onPhase != nil {
+				onPhase(lastPhase)
+			}
+		}
+		switch pod.Status.Phase {
+		case "Succeeded":
+			return nil
+		case "Failed":
+			return fmt.Errorf("maintenance pod %s failed", name)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for %s (last phase %s)", name, lastPhase)
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
+func reindexPodLogs(conn *K8sConnection, name string) string {
+	body, _, err := k8sRequest(
+		conn,
+		http.MethodGet,
+		fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/log?tailLines=200", conn.Targets.Namespace, name),
+		nil,
+	)
+	if err != nil {
+		return "Unable to read maintenance logs: " + err.Error()
+	}
+	if len(body) > 65536 {
+		body = body[len(body)-65536:]
+	}
+	return string(body)
+}
+
+func deleteReindexPod(conn *K8sConnection, name string) error {
+	_, status, err := k8sRequest(
+		conn,
+		http.MethodDelete,
+		fmt.Sprintf("/api/v1/namespaces/%s/pods/%s", conn.Targets.Namespace, name),
+		nil,
+	)
+	if status == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+func executeReindex(conn *K8sConnection, plan ReindexStatus, cleanIndexes bool, jobID string) {
+	activePod := ""
+	defer func() {
+		if activePod != "" {
+			_ = deleteReindexPod(conn, activePod)
+		}
+	}()
+
+	var runErr error
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			runErr = fmt.Errorf("reindex panic: %v", recovered)
+		}
+		if runErr == nil {
+			return
+		}
+		if activePod != "" {
+			_ = deleteReindexPod(conn, activePod)
+			activePod = ""
+		}
+		updateReindexJob(func(job *ReindexJob) {
+			job.Phase = "rollback"
+			job.Message = "Restoring the data StatefulSet after a failure."
+			job.Error = runErr.Error()
+		})
+		restoreErr := scaleReindexStatefulSet(conn, plan.StatefulSet, plan.Replicas)
+		if restoreErr == nil {
+			restoreErr = waitForReindexStatefulSetReady(conn, plan.StatefulSet, plan.Replicas, 10*time.Minute)
+		}
+		updateReindexJob(func(job *ReindexJob) {
+			job.State = "failed"
+			job.Phase = "failed"
+			job.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+			if restoreErr != nil {
+				job.Message = "Reindex failed and automatic scale-up failed: " + restoreErr.Error()
+			} else {
+				job.Message = "Reindex failed; the data StatefulSet was restored."
+			}
+		})
+	}()
+
+	updateReindexJob(func(job *ReindexJob) {
+		job.Phase = "config"
+		job.Message = "Applying TSI and cache settings to the data ConfigMap."
+	})
+	if runErr = applyReindexConfig(conn); runErr != nil {
+		return
+	}
+
+	updateReindexJob(func(job *ReindexJob) {
+		job.Phase = "scaling-down"
+		job.Message = fmt.Sprintf("Scaling %s to zero for maintenance.", plan.StatefulSet)
+	})
+	if runErr = scaleReindexStatefulSet(conn, plan.StatefulSet, 0); runErr != nil {
+		return
+	}
+	if runErr = waitForReindexPodsGone(conn, plan.StatefulSet, 10*time.Minute); runErr != nil {
+		return
+	}
+
+	for i, node := range plan.Nodes {
+		podName := fmt.Sprintf("influx-maintenance-%d-%s", node.Ordinal, jobID)
+		activePod = podName
+		updateReindexJob(func(job *ReindexJob) {
+			job.Phase = "maintenance"
+			job.Message = fmt.Sprintf("Reindexing %s (%d/%d).", node.PodName, i+1, len(plan.Nodes))
+			job.Nodes[i].State = "running"
+			job.Nodes[i].PodName = podName
+			job.Nodes[i].Message = "Creating maintenance pod."
+		})
+
+		if runErr = createReindexMaintenancePod(conn, plan, node, podName, cleanIndexes); runErr != nil {
+			updateReindexJob(func(job *ReindexJob) {
+				job.Nodes[i].State = "failed"
+				job.Nodes[i].Message = runErr.Error()
+			})
+			return
+		}
+
+		runErr = waitForReindexMaintenancePod(conn, podName, 6*time.Hour, func(phase string) {
+			updateReindexJob(func(job *ReindexJob) {
+				job.Nodes[i].Message = "Maintenance pod phase: " + phase
+			})
+		})
+		logs := reindexPodLogs(conn, podName)
+		updateReindexJob(func(job *ReindexJob) {
+			job.Nodes[i].Logs = logs
+		})
+		deleteErr := deleteReindexPod(conn, podName)
+		activePod = ""
+		if runErr != nil {
+			updateReindexJob(func(job *ReindexJob) {
+				job.Nodes[i].State = "failed"
+				job.Nodes[i].Message = runErr.Error()
+			})
+			return
+		}
+		if deleteErr != nil {
+			runErr = deleteErr
+			updateReindexJob(func(job *ReindexJob) {
+				job.Nodes[i].State = "failed"
+				job.Nodes[i].Message = "Could not delete maintenance pod: " + deleteErr.Error()
+			})
+			return
+		}
+		updateReindexJob(func(job *ReindexJob) {
+			job.Nodes[i].State = "succeeded"
+			job.Nodes[i].Message = "Reindex completed."
+		})
+	}
+
+	updateReindexJob(func(job *ReindexJob) {
+		job.Phase = "scaling-up"
+		job.Message = fmt.Sprintf("Scaling %s back to %d replica(s).", plan.StatefulSet, plan.Replicas)
+	})
+	if runErr = scaleReindexStatefulSet(conn, plan.StatefulSet, plan.Replicas); runErr != nil {
+		return
+	}
+	updateReindexJob(func(job *ReindexJob) {
+		job.Phase = "verifying"
+		job.Message = "Waiting for data pods to become ready."
+	})
+	if runErr = waitForReindexStatefulSetReady(conn, plan.StatefulSet, plan.Replicas, 15*time.Minute); runErr != nil {
+		return
+	}
+
+	updateReindexJob(func(job *ReindexJob) {
+		job.State = "succeeded"
+		job.Phase = "done"
+		job.Message = "Reindex completed and data pods are ready."
+		job.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	})
+}
+
+func reindexRunHandler(w http.ResponseWriter, r *http.Request) {
+	var req ReindexRunRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON: "+err.Error(), 400)
+		return
+	}
+	if strings.TrimSpace(req.Confirmation) != "REINDEX" {
+		http.Error(w, "confirmation must be the exact word REINDEX", 400)
+		return
+	}
+
+	reindexJobMu.Lock()
+	running := reindexJob != nil && reindexJob.State == "running"
+	reindexJobMu.Unlock()
+	if running {
+		http.Error(w, "a reindex job is already running", http.StatusConflict)
+		return
+	}
+
+	pendingMu.Lock()
+	pendingDataChanges := len(pendingChanges["data"])
+	pendingMu.Unlock()
+	if pendingDataChanges > 0 {
+		http.Error(w, "apply or discard staged data config changes before reindexing", http.StatusConflict)
+		return
+	}
+
+	conn, err := getConnection()
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	plan, err := buildReindexStatus(conn)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if plan.Replicas < 1 {
+		http.Error(w, "data StatefulSet has no replicas; nothing to reindex", 400)
+		return
+	}
+	if plan.ReadyReplicas < plan.Replicas {
+		http.Error(w, "not all data pods are ready; resolve the rollout before reindexing", http.StatusConflict)
+		return
+	}
+	if plan.Image == "" {
+		http.Error(w, "could not determine the data node image", 500)
+		return
+	}
+	if plan.DataRelativePath == "" || plan.WalRelativePath == "" {
+		http.Error(w, "data/WAL paths are not under the data volume mount", 400)
+		return
+	}
+	for _, check := range plan.Checks {
+		if check.Status == "error" {
+			http.Error(w, check.Detail, http.StatusConflict)
+			return
+		}
+	}
+	for _, node := range plan.Nodes {
+		if !node.PVCFound {
+			http.Error(w, fmt.Sprintf("no PVC found for %s", node.PodName), http.StatusConflict)
+			return
+		}
+	}
+
+	jobID := time.Now().UTC().Format("20060102-150405")
+	job := &ReindexJob{
+		ID:               jobID,
+		State:            "running",
+		Phase:            "starting",
+		Message:          "Starting reindex.",
+		StartedAt:        time.Now().UTC().Format(time.RFC3339),
+		OriginalReplicas: plan.Replicas,
+		CleanIndexes:     req.CleanIndexes,
+		Nodes:            []ReindexJobNode{},
+	}
+	for _, node := range plan.Nodes {
+		job.Nodes = append(job.Nodes, ReindexJobNode{
+			Ordinal: node.Ordinal,
+			PVC:     node.PVC,
+			State:   "pending",
+			Message: "Waiting for its turn.",
+		})
+	}
+	reindexJobMu.Lock()
+	reindexJob = job
+	reindexJobMu.Unlock()
+
+	go executeReindex(conn, plan, req.CleanIndexes, jobID)
+
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status": "started",
+		"job":    reindexJobSnapshot(),
+	})
+}
+
+func reindexJobHandler(w http.ResponseWriter, r *http.Request) {
+	json.NewEncoder(w).Encode(reindexJobSnapshot())
 }
 
 func loadInClusterMaterial() {
@@ -1773,6 +2415,22 @@ func main() {
 			return
 		}
 		reindexStatusHandler(w, r)
+	}))
+
+	mux.HandleFunc("/api/reindex/run", corsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST required", 405)
+			return
+		}
+		reindexRunHandler(w, r)
+	}))
+
+	mux.HandleFunc("/api/reindex/job", corsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "GET required", 405)
+			return
+		}
+		reindexJobHandler(w, r)
 	}))
 
 	mux.HandleFunc("/api/config/meta", corsMiddleware(func(w http.ResponseWriter, r *http.Request) { getConfigHandler(w, "meta") }))
