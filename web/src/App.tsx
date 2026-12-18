@@ -4,6 +4,7 @@ import { api } from './api';
 import { ConnectionModal } from './components/ConnectionModal';
 import { LicenseCard } from './components/LicenseCard';
 import { PreflightModal } from './components/PreflightModal';
+import { ReindexModal } from './components/ReindexModal';
 import { SectionCard } from './components/SectionCard';
 import { Sidebar } from './components/Sidebar';
 import { Toasts, useToasts } from './components/Toasts';
@@ -54,6 +55,7 @@ export default function App() {
   const [license, setLicense] = useState<LicenseResponse | null>(null);
   const [licenseError, setLicenseError] = useState<string | null>(null);
   const [connectionOpen, setConnectionOpen] = useState(false);
+  const [reindexOpen, setReindexOpen] = useState(false);
 
   const loadConnection = useCallback(async () => {
     try {
@@ -191,6 +193,7 @@ export default function App() {
           onHighImpactOnly={setHighImpactOnly}
           resultCount={resultCount}
           onOpenConnection={() => setConnectionOpen(true)}
+          onOpenReindex={() => setReindexOpen(true)}
         />
 
         <LicenseCard
@@ -259,6 +262,16 @@ export default function App() {
         onSaved={() => {
           void loadConnection();
           void refresh({ silent: true });
+        }}
+        notify={notify}
+      />
+
+      <ReindexModal
+        open={reindexOpen}
+        onClose={() => setReindexOpen(false)}
+        onOpenDataConfig={() => {
+          setReindexOpen(false);
+          setMode('data');
         }}
         notify={notify}
       />
