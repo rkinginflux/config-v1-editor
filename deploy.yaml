@@ -47,6 +47,11 @@ rules:
   resources: ["statefulsets"]
   resourceNames: ["influxdb-enterprise-v1-meta", "influxdb-enterprise-v1-data"]
   verbs: ["get", "update", "patch"]
+# Scale subresource is required by the reindex workflow
+- apiGroups: ["apps"]
+  resources: ["statefulsets/scale"]
+  resourceNames: ["influxdb-enterprise-v1-meta", "influxdb-enterprise-v1-data"]
+  verbs: ["get", "update", "patch"]
 # Collection operations (list/watch can't be restricted by resourceNames)
 - apiGroups: ["apps"]
   resources: ["statefulsets"]
@@ -121,7 +126,7 @@ spec:
       - name: ghcr-pull-secret
       containers:
       - name: config-v1
-        image: ghcr.io/rkinginflux/config-v1-editor@sha256:3963b9bb34c6accfbf644a0ba791a31ef6778931ea21a16a4c46d7e96657112b
+        image: ghcr.io/rkinginflux/config-v1-editor@sha256:4e016885e4c2a20fb85038c13de535357adff767832fd04c8d88c7260cbb5e45
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 770
