@@ -135,6 +135,28 @@ export interface ReindexStatus {
   generatedAt: string;
 }
 
+export interface ReindexJobNode {
+  ordinal: number;
+  pvc: string;
+  podName: string;
+  state: 'pending' | 'running' | 'succeeded' | 'failed';
+  message: string;
+  logs: string;
+}
+
+export interface ReindexJob {
+  id: string;
+  state: 'running' | 'succeeded' | 'failed';
+  phase: string;
+  message: string;
+  error?: string;
+  startedAt: string;
+  finishedAt?: string;
+  originalReplicas: number;
+  cleanIndexes: boolean;
+  nodes: ReindexJobNode[];
+}
+
 export type ToastKind = 'success' | 'error' | 'info';
 
 export interface ToastMessage {

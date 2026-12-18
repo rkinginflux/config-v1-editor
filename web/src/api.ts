@@ -7,6 +7,7 @@ import type {
   NodeType,
   PendingResponse,
   PreflightResult,
+  ReindexJob,
   ReindexStatus,
 } from './types';
 
@@ -32,6 +33,9 @@ export const api = {
   getPending: () => request<PendingResponse>('/pending'),
   getLicense: () => request<LicenseResponse>('/license'),
   getReindexStatus: () => request<ReindexStatus>('/reindex/status'),
+  getReindexJob: () => request<ReindexJob | null>('/reindex/job'),
+  runReindex: (payload: { confirmation: string; cleanIndexes: boolean }) =>
+    request<{ status: string; job: ReindexJob }>('/reindex/run', 'POST', payload),
   getConnectionStatus: () => request<ConnectionStatus>('/connection/status'),
   loadContexts: (payload: ConnectionRequest) =>
     request<{ contexts: string[]; selected: string }>('/connection/contexts', 'POST', payload),

@@ -1369,6 +1369,207 @@ textarea:focus-visible,
   font-size: 12px;
 }
 
+.reindex-run-panel {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+}
+
+.run-panel-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.run-panel-header h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.run-panel-header p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.job-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.job-badge.running {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.checkbox-row input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.run-panel-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.field.compact {
+  display: grid;
+  flex: 1;
+  gap: 5px;
+  min-width: 220px;
+}
+
+.field.compact span {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.field.compact input {
+  padding: 9px 11px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.field.compact input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.reindex-job {
+  display: grid;
+  gap: 10px;
+  padding: 13px 14px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+
+.reindex-job.running {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.reindex-job.succeeded {
+  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
+}
+
+.reindex-job.failed {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+
+.job-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.job-header code {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.reindex-job p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.job-error {
+  color: var(--danger) !important;
+}
+
+.job-nodes {
+  display: grid;
+  gap: 8px;
+}
+
+.job-node {
+  padding: 10px 11px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.job-node-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.job-node-header strong {
+  font-size: 12px;
+}
+
+.job-node p {
+  margin-top: 3px;
+  font-size: 11.5px;
+}
+
+.job-state {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.job-state.pending {
+  color: var(--text-faint);
+}
+
+.job-state.running {
+  color: var(--accent);
+}
+
+.job-state.succeeded {
+  color: var(--green);
+}
+
+.job-state.failed {
+  color: var(--danger);
+}
+
+.job-logs {
+  max-height: 180px;
+  margin: 8px 0 0;
+  padding: 9px;
+  overflow: auto;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .reindex-summary {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));

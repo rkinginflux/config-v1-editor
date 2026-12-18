@@ -22,7 +22,7 @@ import {
   scaleUpCommand,
   verifyInspectCommand,
 } from '../lib/reindex';
-import type { ReindexStatus, ToastKind } from '../types';
+import type { ReindexJob, ReindexStatus, ToastKind } from '../types';
 
 interface ReindexModalProps {
   open: boolean;
@@ -110,6 +110,10 @@ export function ReindexModal({
   const [status, setStatus] = useState<ReindexStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [job, setJob] = useState<ReindexJob | null>(null);
+  const [confirmation, setConfirmation] = useState('');
+  const [cleanIndexes, setCleanIndexes] = useState(true);
+  const [starting, setStarting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -129,6 +133,30 @@ export function ReindexModal({
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await api.getReindexJob();
+        if (!cancelled) setJob(next);
+      } catch {
+        /* keep the last known job state */
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [open]);
+
+  const jobState = job?.state;
+  useEffect(() => {
+    if (jobState === 'succeeded' || jobState === 'failed') void load();
+  }, [jobState, load]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
@@ -140,6 +168,22 @@ export function ReindexModal({
 
   const settings = status ? reindexSettings(status) : [];
   const finalStep = (status?.nodes.length ?? 0) + 3;
+  const isRunning = job?.state === 'running';
+
+  async function startReindex() {
+    if (confirmation.trim() !== 'REINDEX') return;
+    setStarting(true);
+    try {
+      const result = await api.runReindex({ confirmation: 'REINDEX', cleanIndexes });
+      setJob(result.job);
+      setConfirmation('');
+      notify('success', 'Reindex job started.');
+    } catch (err) {
+      notify('error', errorMessage(err));
+    } finally {
+      setStarting(false);
+    }
+  }
 
   function handleCopy(text: string) {
     void copyToClipboard(text).then((ok) => {
@@ -182,12 +226,11 @@ export function ReindexModal({
           <div className="reindex-warning">
             <AlertTriangle size={18} />
             <div>
-              <strong>Draft workflow — no automatic execution</strong>
+              <strong>Destructive maintenance — confirmation required</strong>
               <p>
-                The source docs are not fully vetted. This view generates a reviewed runbook
-                but never scales the StatefulSet, deletes indexes, or creates maintenance pods.
-                Reindexing requires data nodes to be offline; the Kubernetes draft scales all
-                data replicas to zero.
+                Reindexing stops all data pods, can delete index data, and interrupts reads
+                and writes. The runbook below is generated for review; the Reindex button
+                executes it only after you type <code>REINDEX</code>.
               </p>
             </div>
           </div>
@@ -212,6 +255,94 @@ export function ReindexModal({
 
           {status && (
             <>
+              <section className="reindex-run-panel">
+                <div className="run-panel-header">
+                  <div>
+                    <h3>Run reindex</h3>
+                    <p>
+                      Stops all data pods, rebuilds TSI for each PVC, then restores{' '}
+                      {status.replicas} replica(s). Keep the Config Editor backend running
+                      until the job completes; job state is held in memory.
+                    </p>
+                  </div>
+                  {isRunning && (
+                    <span className="job-badge running">
+                      <RefreshCw size={13} className="spin" /> Running
+                    </span>
+                  )}
+                </div>
+
+                {!isRunning && (
+                  <>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={cleanIndexes}
+                        disabled={starting}
+                        onChange={(event) => setCleanIndexes(event.target.checked)}
+                      />
+                      <span>
+                        Remove old <code>_series</code> and <code>index</code> directories
+                        before rebuilding (required when converting from in-memory indexes)
+                      </span>
+                    </label>
+                    <div className="run-panel-actions">
+                      <label className="field compact">
+                        <span>Type REINDEX to confirm</span>
+                        <input
+                          value={confirmation}
+                          disabled={starting}
+                          onChange={(event) => setConfirmation(event.target.value)}
+                          placeholder="REINDEX"
+                          autoComplete="off"
+                        />
+                      </label>
+                      <button
+                        className="btn btn-primary"
+                        disabled={confirmation.trim() !== 'REINDEX' || starting}
+                        onClick={() => void startReindex()}
+                      >
+                        {starting ? (
+                          <RefreshCw size={14} className="spin" />
+                        ) : (
+                          <Wrench size={14} />
+                        )}
+                        {starting ? 'Starting…' : 'Reindex'}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </section>
+
+              {job && (
+                <section className={`reindex-job ${job.state}`} aria-live="polite">
+                  <div className="job-header">
+                    <strong>
+                      {job.state === 'running'
+                        ? 'Reindex in progress'
+                        : job.state === 'succeeded'
+                          ? 'Reindex completed'
+                          : 'Reindex failed'}
+                    </strong>
+                    <code>{job.phase}</code>
+                  </div>
+                  <p>{job.message}</p>
+                  {job.error && <p className="job-error">{job.error}</p>}
+                  <div className="job-nodes">
+                    {job.nodes.map((node) => (
+                      <div className="job-node" key={node.ordinal}>
+                        <div className="job-node-header">
+                          <strong>{node.podName || `Data node ${node.ordinal}`}</strong>
+                          <span className={`job-state ${node.state}`}>{node.state}</span>
+                        </div>
+                        <p>{node.message}</p>
+                        {node.logs && <pre className="job-logs">{node.logs}</pre>}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               <div className="reindex-summary">
                 <div>
                   <span>Namespace</span>
