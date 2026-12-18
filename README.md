@@ -21,8 +21,8 @@ Browser
     ├─ /assets/*  → hashed static assets (long-lived cache)
     └─ /api/*     → Go API (port 7701, internal)
                         │
-                        ├─ GET  /api/config/meta   → reads influxdb-enterprise-meta ConfigMap
-                        ├─ GET  /api/config/data   → reads influxdb-enterprise-data ConfigMap
+                        ├─ GET  /api/config/meta   → reads influxdb-enterprise-v1-meta ConfigMap
+                        ├─ GET  /api/config/data   → reads influxdb-enterprise-v1-data ConfigMap
                         ├─ PUT  /api/config/*/update  → stages a change
                         ├─ POST /api/config/*/preflight → validates a change set
                         ├─ POST /api/config/*/apply   → writes ConfigMap
@@ -85,7 +85,7 @@ image pull secret in the `config-v1` namespace.
 kubectl apply -f deploy.yaml
 ```
 
-Requires an existing InfluxDB Enterprise v1 cluster in the `influxdb-enterprise`
+Requires an existing InfluxDB Enterprise v1 cluster in the `v1-enterprise`
 namespace. The manifest creates the `config-v1` namespace, service account, RBAC,
 service and deployment.
 
@@ -105,10 +105,10 @@ service and deployment.
 
 ## RBAC
 
-The service account has read/write on these ConfigMaps in the `influxdb-enterprise` namespace:
+The service account has read/write on these ConfigMaps in the `v1-enterprise` namespace:
 
-- `influxdb-enterprise-meta`
-- `influxdb-enterprise-data`
+- `influxdb-enterprise-v1-meta`
+- `influxdb-enterprise-v1-data`
 
 Read access to the `influxdb-license` secret, and patch access to the Meta and Data
 StatefulSets. See `deploy.yaml` for the exact rules.

@@ -23,13 +23,13 @@ import (
 )
 
 const (
-	defaultNamespace = "influxdb-enterprise"
-	defaultMetaCM    = "influxdb-enterprise-meta"
-	defaultDataCM    = "influxdb-enterprise-data"
-	defaultMetaKey   = "influxdb-meta.conf"
-	defaultDataKey   = "influxdb.conf"
-	defaultMetaSTS   = "influxdb-enterprise-meta"
-	defaultDataSTS   = "influxdb-enterprise-data"
+	defaultNamespace     = "v1-enterprise"
+	defaultMetaCM        = "influxdb-enterprise-v1-meta"
+	defaultDataCM        = "influxdb-enterprise-v1-data"
+	defaultMetaKey       = "influxdb-meta.conf"
+	defaultDataKey       = "influxdb.conf"
+	defaultMetaSTS       = "influxdb-enterprise-v1-meta"
+	defaultDataSTS       = "influxdb-enterprise-v1-data"
 	defaultLicenseSecret = "influxdb-license"
 )
 
