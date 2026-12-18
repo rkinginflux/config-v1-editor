@@ -51,6 +51,13 @@ rules:
 - apiGroups: ["apps"]
   resources: ["statefulsets"]
   verbs: ["list", "watch"]
+# Read data pods and PVCs for reindex planning
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get", "list", "watch"]
 
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -110,7 +117,7 @@ spec:
       - name: ghcr-pull-secret
       containers:
       - name: config-v1
-        image: ghcr.io/rkinginflux/config-v1-editor@sha256:2551500ecf5e66327a0ee5939b1de993033e88adf1dcd44f22be5db5a889ed86
+        image: ghcr.io/rkinginflux/config-v1-editor@sha256:d6d66e3060bc640f6b07b77f98e19d0ad5999b35e3fbb32d143e35ad67c49c01
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 770

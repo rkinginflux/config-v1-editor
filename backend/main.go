@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -79,6 +80,40 @@ type AppTargets struct {
 	DataConfigKey   string `json:"dataConfigKey"`
 	MetaStatefulSet string `json:"metaStatefulSet"`
 	DataStatefulSet string `json:"dataStatefulSet"`
+}
+
+type ReindexNode struct {
+	Ordinal  int    `json:"ordinal"`
+	PodName  string `json:"podName"`
+	Phase    string `json:"phase"`
+	Ready    bool   `json:"ready"`
+	Node     string `json:"node"`
+	PVC      string `json:"pvc"`
+	PVCFound bool   `json:"pvcFound"`
+}
+
+type ReindexCheck struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+}
+
+type ReindexStatus struct {
+	Namespace        string            `json:"namespace"`
+	StatefulSet      string            `json:"statefulSet"`
+	Replicas         int               `json:"replicas"`
+	ReadyReplicas    int               `json:"readyReplicas"`
+	Image            string            `json:"image"`
+	DataDir          string            `json:"dataDir"`
+	WalDir           string            `json:"walDir"`
+	VolumeMountPath  string            `json:"volumeMountPath"`
+	DataRelativePath string            `json:"dataRelativePath"`
+	WalRelativePath  string            `json:"walRelativePath"`
+	Config           map[string]string `json:"config"`
+	Nodes            []ReindexNode     `json:"nodes"`
+	Checks           []ReindexCheck    `json:"checks"`
+	GeneratedAt      string            `json:"generatedAt"`
 }
 
 type K8sConnection struct {
@@ -1308,6 +1343,338 @@ func licenseInfoHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type k8sReindexStatefulSet struct {
+	Spec struct {
+		Replicas int `json:"replicas"`
+		Selector struct {
+			MatchLabels map[string]string `json:"matchLabels"`
+		} `json:"selector"`
+		Template struct {
+			Spec struct {
+				Containers []struct {
+					Image        string `json:"image"`
+					VolumeMounts []struct {
+						Name      string `json:"name"`
+						MountPath string `json:"mountPath"`
+					} `json:"volumeMounts"`
+				} `json:"containers"`
+			} `json:"spec"`
+		} `json:"template"`
+		VolumeClaimTemplates []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"volumeClaimTemplates"`
+	} `json:"spec"`
+	Status struct {
+		ReadyReplicas int `json:"readyReplicas"`
+	} `json:"status"`
+}
+
+type k8sReindexPodList struct {
+	Items []struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+		Spec struct {
+			NodeName string `json:"nodeName"`
+		} `json:"spec"`
+		Status struct {
+			Phase      string `json:"phase"`
+			Conditions []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+type k8sReindexPVCList struct {
+	Items []struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	} `json:"items"`
+}
+
+func reindexLabelSelector(labels map[string]string) string {
+	parts := make([]string, 0, len(labels))
+	for key, value := range labels {
+		parts = append(parts, key+"="+value)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
+}
+
+func reindexConfigValues(raw string) map[string]string {
+	values := map[string]string{}
+	for _, section := range parseINI(raw) {
+		if section.Name != "data" {
+			continue
+		}
+		for _, setting := range section.Settings {
+			values[setting.Key] = setting.Value
+		}
+	}
+	return values
+}
+
+func reindexRelativePath(path, mountPath string) string {
+	path = strings.TrimRight(strings.TrimSpace(path), "/")
+	mountPath = strings.TrimRight(strings.TrimSpace(mountPath), "/")
+	if path == "" || mountPath == "" {
+		return ""
+	}
+	if path == mountPath {
+		return "."
+	}
+	if strings.HasPrefix(path, mountPath+"/") {
+		return strings.TrimPrefix(path, mountPath+"/")
+	}
+	return ""
+}
+
+func findReindexPVC(pvcNames []string, statefulSet string, ordinal int) string {
+	suffix := fmt.Sprintf("-%s-%d", statefulSet, ordinal)
+	for _, name := range pvcNames {
+		if strings.HasSuffix(name, suffix) {
+			return name
+		}
+	}
+	return ""
+}
+
+func reindexStatusHandler(w http.ResponseWriter, r *http.Request) {
+	conn, err := getConnection()
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+
+	namespace := conn.Targets.Namespace
+	statefulSet := conn.Targets.DataStatefulSet
+	path := fmt.Sprintf("/apis/apps/v1/namespaces/%s/statefulsets/%s", namespace, statefulSet)
+	body, _, err := k8sRequest(conn, http.MethodGet, path, nil)
+	if err != nil {
+		http.Error(w, "failed to read data StatefulSet: "+err.Error(), 500)
+		return
+	}
+
+	var sts k8sReindexStatefulSet
+	if err := json.Unmarshal(body, &sts); err != nil {
+		http.Error(w, "failed to parse data StatefulSet: "+err.Error(), 500)
+		return
+	}
+
+	status := ReindexStatus{
+		Namespace:     namespace,
+		StatefulSet:   statefulSet,
+		Replicas:      sts.Spec.Replicas,
+		ReadyReplicas: sts.Status.ReadyReplicas,
+		Config:        map[string]string{},
+		Nodes:         []ReindexNode{},
+		Checks:        []ReindexCheck{},
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+	status.Checks = append(status.Checks, ReindexCheck{
+		ID: "statefulset", Label: "Data StatefulSet", Status: "ok",
+		Detail: fmt.Sprintf("Found %s with %d replica(s).", statefulSet, status.Replicas),
+	})
+
+	volumeClaimTemplate := ""
+	if len(sts.Spec.VolumeClaimTemplates) > 0 {
+		volumeClaimTemplate = sts.Spec.VolumeClaimTemplates[0].Metadata.Name
+	}
+	for _, container := range sts.Spec.Template.Spec.Containers {
+		if status.Image == "" {
+			status.Image = container.Image
+		}
+		for _, mount := range container.VolumeMounts {
+			if mount.Name == volumeClaimTemplate {
+				status.VolumeMountPath = mount.MountPath
+			}
+		}
+	}
+	if status.VolumeMountPath == "" {
+		status.VolumeMountPath = "/var/lib/influxdb"
+	}
+
+	if data, err := getConfigMap(conn, conn.Targets.DataConfigMap); err == nil {
+		status.Config = reindexConfigValues(data[conn.Targets.DataConfigKey])
+	} else {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "config", Label: "Data configuration", Status: "error",
+			Detail: "Could not read data ConfigMap: " + err.Error(),
+		})
+	}
+	status.DataDir = firstNonEmpty(status.Config["dir"], "/var/lib/influxdb/data")
+	status.WalDir = firstNonEmpty(status.Config["wal-dir"], "/var/lib/influxdb/wal")
+	status.DataRelativePath = reindexRelativePath(status.DataDir, status.VolumeMountPath)
+	status.WalRelativePath = reindexRelativePath(status.WalDir, status.VolumeMountPath)
+
+	selector := reindexLabelSelector(sts.Spec.Selector.MatchLabels)
+	podsPath := fmt.Sprintf("/api/v1/namespaces/%s/pods", namespace)
+	if selector != "" {
+		podsPath += "?labelSelector=" + url.QueryEscape(selector)
+	}
+	podsBody, _, podsErr := k8sRequest(conn, http.MethodGet, podsPath, nil)
+	var pods k8sReindexPodList
+	if podsErr == nil {
+		if err := json.Unmarshal(podsBody, &pods); err != nil {
+			podsErr = err
+		}
+	}
+
+	pvcBody, _, pvcErr := k8sRequest(
+		conn,
+		http.MethodGet,
+		fmt.Sprintf("/api/v1/namespaces/%s/persistentvolumeclaims", namespace),
+		nil,
+	)
+	var pvcs k8sReindexPVCList
+	if pvcErr == nil {
+		if err := json.Unmarshal(pvcBody, &pvcs); err != nil {
+			pvcErr = err
+		}
+	}
+
+	pvcNames := make([]string, 0, len(pvcs.Items))
+	for _, pvc := range pvcs.Items {
+		pvcNames = append(pvcNames, pvc.Metadata.Name)
+	}
+
+	podMap := map[string]struct {
+		phase string
+		node  string
+		ready bool
+	}{}
+	for _, pod := range pods.Items {
+		ready := false
+		for _, condition := range pod.Status.Conditions {
+			if condition.Type == "Ready" && condition.Status == "True" {
+				ready = true
+			}
+		}
+		podMap[pod.Metadata.Name] = struct {
+			phase string
+			node  string
+			ready bool
+		}{phase: pod.Status.Phase, node: pod.Spec.NodeName, ready: ready}
+	}
+
+	missingPVCs := 0
+	for ordinal := 0; ordinal < status.Replicas; ordinal++ {
+		podName := fmt.Sprintf("%s-%d", statefulSet, ordinal)
+		node := ReindexNode{
+			Ordinal: ordinal,
+			PodName: podName,
+			Phase:   "Missing",
+			PVC:     findReindexPVC(pvcNames, statefulSet, ordinal),
+		}
+		node.PVCFound = node.PVC != ""
+		if !node.PVCFound {
+			missingPVCs++
+		}
+		if pod, ok := podMap[podName]; ok {
+			node.Phase = pod.phase
+			node.Node = pod.node
+			node.Ready = pod.ready
+		}
+		status.Nodes = append(status.Nodes, node)
+	}
+
+	if status.Replicas > 0 && status.ReadyReplicas == status.Replicas {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "replicas", Label: "Data pods ready", Status: "ok",
+			Detail: fmt.Sprintf("%d/%d replicas are ready.", status.ReadyReplicas, status.Replicas),
+		})
+	} else {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "replicas", Label: "Data pods ready", Status: "warn",
+			Detail: fmt.Sprintf("%d/%d replicas are ready. Resolve rollout issues before maintenance.", status.ReadyReplicas, status.Replicas),
+		})
+	}
+	if podsErr != nil {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "pods", Label: "Pod discovery", Status: "error",
+			Detail: "Could not list data pods: " + podsErr.Error(),
+		})
+	}
+	if pvcErr != nil {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "pvcs", Label: "Persistent volume claims", Status: "error",
+			Detail: "Could not list PVCs: " + pvcErr.Error(),
+		})
+	} else if missingPVCs > 0 {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "pvcs", Label: "Persistent volume claims", Status: "warn",
+			Detail: fmt.Sprintf("%d data PVC(s) could not be matched to a StatefulSet ordinal.", missingPVCs),
+		})
+	} else {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "pvcs", Label: "Persistent volume claims", Status: "ok",
+			Detail: fmt.Sprintf("Matched %d data PVC(s) to StatefulSet ordinals.", status.Replicas),
+		})
+	}
+
+	if status.Config["index-version"] == "tsi1" {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "index-version", Label: "TSI index version", Status: "ok",
+			Detail: "index-version is already tsi1.",
+		})
+	} else if status.Config["index-version"] == "" {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "index-version", Label: "TSI index version", Status: "warn",
+			Detail: "index-version is not set. Stage index-version = \"tsi1\" before reindexing.",
+		})
+	} else {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "index-version", Label: "TSI index version", Status: "warn",
+			Detail: fmt.Sprintf("index-version is %q. Reindexing to TSI requires tsi1.", status.Config["index-version"]),
+		})
+	}
+
+	missingCacheSettings := []string{}
+	for _, key := range []string{"cache-max-memory-size", "cache-snapshot-memory-size", "max-index-log-file-size"} {
+		if strings.TrimSpace(status.Config[key]) == "" {
+			missingCacheSettings = append(missingCacheSettings, key)
+		}
+	}
+	if len(missingCacheSettings) == 0 {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "cache-settings", Label: "Build cache settings", Status: "ok",
+			Detail: "Cache and index log settings are present in the data config.",
+		})
+	} else {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "cache-settings", Label: "Build cache settings", Status: "warn",
+			Detail: "Not set in data config: " + strings.Join(missingCacheSettings, ", ") + ".",
+		})
+	}
+
+	if status.DataRelativePath == "" || status.WalRelativePath == "" {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "paths", Label: "Data/WAL paths", Status: "warn",
+			Detail: fmt.Sprintf(
+				"Could not map %s and %s under the %s volume mount. Verify the maintenance manifest paths.",
+				status.DataDir, status.WalDir, status.VolumeMountPath,
+			),
+		})
+	} else {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "paths", Label: "Data/WAL paths", Status: "ok",
+			Detail: fmt.Sprintf("Maintenance paths map to /data/%s and /data/%s.", status.DataRelativePath, status.WalRelativePath),
+		})
+	}
+
+	status.Checks = append(status.Checks, ReindexCheck{
+		ID: "downtime", Label: "Maintenance impact", Status: "warn",
+		Detail: "The Kubernetes draft scales the data StatefulSet to zero. This stops all data nodes and causes write/query downtime.",
+	})
+
+	json.NewEncoder(w).Encode(status)
+}
+
 func loadInClusterMaterial() {
 	tokenBytes, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/token")
 	if err == nil {
@@ -1398,6 +1765,14 @@ func main() {
 			return
 		}
 		licenseInfoHandler(w, r)
+	}))
+
+	mux.HandleFunc("/api/reindex/status", corsMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "GET required", 405)
+			return
+		}
+		reindexStatusHandler(w, r)
 	}))
 
 	mux.HandleFunc("/api/config/meta", corsMiddleware(func(w http.ResponseWriter, r *http.Request) { getConfigHandler(w, "meta") }))

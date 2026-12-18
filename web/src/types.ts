@@ -101,6 +101,40 @@ export interface LicenseResponse {
   license?: unknown;
 }
 
+export interface ReindexNode {
+  ordinal: number;
+  podName: string;
+  phase: string;
+  ready: boolean;
+  node: string;
+  pvc: string;
+  pvcFound: boolean;
+}
+
+export interface ReindexCheck {
+  id: string;
+  label: string;
+  status: 'ok' | 'warn' | 'error' | 'info';
+  detail: string;
+}
+
+export interface ReindexStatus {
+  namespace: string;
+  statefulSet: string;
+  replicas: number;
+  readyReplicas: number;
+  image: string;
+  dataDir: string;
+  walDir: string;
+  volumeMountPath: string;
+  dataRelativePath: string;
+  walRelativePath: string;
+  config: Record<string, string>;
+  nodes: ReindexNode[];
+  checks: ReindexCheck[];
+  generatedAt: string;
+}
+
 export type ToastKind = 'success' | 'error' | 'info';
 
 export interface ToastMessage {

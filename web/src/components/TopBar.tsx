@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Cable,
   Search,
+  Wrench,
 } from 'lucide-react';
 import type { ConnectionStatus } from '../types';
 
@@ -15,6 +16,7 @@ interface TopBarProps {
   onHighImpactOnly: (value: boolean) => void;
   resultCount: number;
   onOpenConnection: () => void;
+  onOpenReindex: () => void;
 }
 
 export function TopBar({
@@ -27,6 +29,7 @@ export function TopBar({
   onHighImpactOnly,
   resultCount,
   onOpenConnection,
+  onOpenReindex,
 }: TopBarProps) {
   const connected = !!connection?.configured && !!connection?.connected;
   const mode = connection?.mode ?? 'in-cluster';
@@ -43,14 +46,19 @@ export function TopBar({
           <h2>Configuration</h2>
           <p>Review, stage and apply cluster settings</p>
         </div>
-        <button
-          className={`connection-chip ${connected ? 'ok' : 'err'}`}
-          onClick={onOpenConnection}
-          title="Configure cluster connection"
-        >
-          <Cable size={13} />
-          <span>{label}</span>
-        </button>
+        <div className="topbar-actions">
+          <button className="btn btn-secondary" onClick={onOpenReindex}>
+            <Wrench size={14} /> Reindex
+          </button>
+          <button
+            className={`connection-chip ${connected ? 'ok' : 'err'}`}
+            onClick={onOpenConnection}
+            title="Configure cluster connection"
+          >
+            <Cable size={13} />
+            <span>{label}</span>
+          </button>
+        </div>
       </div>
 
       <div className="topbar-controls">

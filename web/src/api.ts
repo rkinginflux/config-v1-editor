@@ -7,6 +7,7 @@ import type {
   NodeType,
   PendingResponse,
   PreflightResult,
+  ReindexStatus,
 } from './types';
 
 const API_ROOT = '/api';
@@ -30,6 +31,7 @@ export const api = {
   getConfig: (type: NodeType) => request<ConfigResponse>(`/config/${type}`),
   getPending: () => request<PendingResponse>('/pending'),
   getLicense: () => request<LicenseResponse>('/license'),
+  getReindexStatus: () => request<ReindexStatus>('/reindex/status'),
   getConnectionStatus: () => request<ConnectionStatus>('/connection/status'),
   loadContexts: (payload: ConnectionRequest) =>
     request<{ contexts: string[]; selected: string }>('/connection/contexts', 'POST', payload),
