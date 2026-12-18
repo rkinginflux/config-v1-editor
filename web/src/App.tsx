@@ -22,8 +22,6 @@ import type {
   PreflightResult,
 } from './types';
 
-type Theme = 'dark' | 'light';
-
 export default function App() {
   const { toasts, notify, dismiss } = useToasts();
   const [preflight, setPreflight] = useState<PreflightResult | null>(null);
@@ -56,9 +54,6 @@ export default function App() {
   const [license, setLicense] = useState<LicenseResponse | null>(null);
   const [licenseError, setLicenseError] = useState<string | null>(null);
   const [connectionOpen, setConnectionOpen] = useState(false);
-  const [theme, setTheme] = useState<Theme>(() =>
-    document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
-  );
 
   const loadConnection = useCallback(async () => {
     try {
@@ -93,15 +88,6 @@ export default function App() {
     }, 30000);
     return () => window.clearInterval(timer);
   }, [loadConnection, loadLicense, refresh]);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    try {
-      localStorage.setItem('config-v1-theme', theme);
-    } catch {
-      /* storage unavailable */
-    }
-  }, [theme]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -204,8 +190,6 @@ export default function App() {
           highImpactOnly={highImpactOnly}
           onHighImpactOnly={setHighImpactOnly}
           resultCount={resultCount}
-          theme={theme}
-          onToggleTheme={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
           onOpenConnection={() => setConnectionOpen(true)}
         />
 

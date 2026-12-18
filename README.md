@@ -10,7 +10,7 @@ Interactive configuration management UI for InfluxDB Enterprise v1 clusters runn
 - **Node-type tabs** — separate editors and schema catalogs for Meta and Data nodes
 - **Apply + Restart** — writes the ConfigMap, then rolling-restarts the StatefulSet
 - **Safety** — preflight validation, staged changes, discard individual or all, no direct writes
-- **Modern UI** — React + TypeScript, responsive layout, light/dark themes, keyboard-friendly search
+- **Modern UI** — React + TypeScript, responsive layout, dark theme, keyboard-friendly search
 
 ## Architecture
 

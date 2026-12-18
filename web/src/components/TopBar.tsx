@@ -1,9 +1,7 @@
 import {
   AlertTriangle,
   Cable,
-  Moon,
   Search,
-  Sun,
 } from 'lucide-react';
 import type { ConnectionStatus } from '../types';
 
@@ -16,8 +14,6 @@ interface TopBarProps {
   highImpactOnly: boolean;
   onHighImpactOnly: (value: boolean) => void;
   resultCount: number;
-  theme: 'dark' | 'light';
-  onToggleTheme: () => void;
   onOpenConnection: () => void;
 }
 
@@ -30,8 +26,6 @@ export function TopBar({
   highImpactOnly,
   onHighImpactOnly,
   resultCount,
-  theme,
-  onToggleTheme,
   onOpenConnection,
 }: TopBarProps) {
   const connected = !!connection?.configured && !!connection?.connected;
@@ -98,15 +92,6 @@ export function TopBar({
         </label>
 
         <span className="result-count">{resultCount} shown</span>
-
-        <button
-          className="icon-button"
-          onClick={onToggleTheme}
-          title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-          aria-label="Toggle color theme"
-        >
-          {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
       </div>
     </header>
   );
