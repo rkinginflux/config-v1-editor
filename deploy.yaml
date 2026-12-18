@@ -1,8 +1,8 @@
 # =============================================================================
 # Config-V1 Editor — K8s Manifest
 # Namespace: config-v1
-# Port: 1970 (UI), 19701 (API, internal)
-# Backend: Go API that reads/writes influxdb-enterprise ConfigMaps
+# Port: 1970 (UI), 7701 (API, internal)
+# Backend: Go API that reads/writes v1-enterprise ConfigMaps
 # =============================================================================
 ---
 apiVersion: v1
@@ -13,7 +13,7 @@ metadata:
     app: config-v1
 
 ---
-# Service account for accessing influxdb-enterprise namespace ConfigMaps
+# Service account for accessing v1-enterprise namespace ConfigMaps
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -21,17 +21,17 @@ metadata:
   namespace: config-v1
 
 ---
-# RBAC: read/write ConfigMaps in influxdb-enterprise
+# RBAC: read/write ConfigMaps in v1-enterprise
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: config-v1-editor
-  namespace: influxdb-enterprise
+  namespace: v1-enterprise
 rules:
 # Targeted operations on specific ConfigMaps
 - apiGroups: [""]
   resources: ["configmaps"]
-  resourceNames: ["influxdb-enterprise-meta", "influxdb-enterprise-data"]
+  resourceNames: ["influxdb-enterprise-v1-meta", "influxdb-enterprise-v1-data"]
   verbs: ["get", "update", "patch"]
 # Collection operations (list/watch can't be restricted by resourceNames)
 - apiGroups: [""]
@@ -45,7 +45,7 @@ rules:
 # Targeted operations on specific StatefulSets
 - apiGroups: ["apps"]
   resources: ["statefulsets"]
-  resourceNames: ["influxdb-enterprise-meta", "influxdb-enterprise-data"]
+  resourceNames: ["influxdb-enterprise-v1-meta", "influxdb-enterprise-v1-data"]
   verbs: ["get", "update", "patch"]
 # Collection operations (list/watch can't be restricted by resourceNames)
 - apiGroups: ["apps"]
@@ -57,7 +57,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: config-v1-editor
-  namespace: influxdb-enterprise
+  namespace: v1-enterprise
 subjects:
 - kind: ServiceAccount
   name: config-v1
@@ -95,6 +95,8 @@ metadata:
     app: config-v1
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: config-v1
@@ -108,7 +110,7 @@ spec:
       - name: ghcr-pull-secret
       containers:
       - name: config-v1
-        image: ghcr.io/rkinginflux/config-v1-editor@sha256:73110792c472dd1986e4fa88c62dfa0ac76c039c2c28ce3ec5ba59498510a9dd
+        image: ghcr.io/rkinginflux/config-v1-editor@sha256:2551500ecf5e66327a0ee5939b1de993033e88adf1dcd44f22be5db5a889ed86
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 770

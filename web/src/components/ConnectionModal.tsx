@@ -13,13 +13,13 @@ interface ConnectionModalProps {
 }
 
 const defaults = {
-  namespace: 'influxdb-enterprise',
-  metaConfigMap: 'influxdb-enterprise-meta',
-  dataConfigMap: 'influxdb-enterprise-data',
+  namespace: 'v1-enterprise',
+  metaConfigMap: 'influxdb-enterprise-v1-meta',
+  dataConfigMap: 'influxdb-enterprise-v1-data',
   metaConfigKey: 'influxdb-meta.conf',
   dataConfigKey: 'influxdb.conf',
-  metaStatefulSet: 'influxdb-enterprise-meta',
-  dataStatefulSet: 'influxdb-enterprise-data',
+  metaStatefulSet: 'influxdb-enterprise-v1-meta',
+  dataStatefulSet: 'influxdb-enterprise-v1-data',
 };
 
 export function ConnectionModal({
