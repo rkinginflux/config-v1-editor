@@ -1,0 +1,6 @@
+.git
+.tmp
+CODE_REVIEW.md
+backend/config-v1
+web/node_modules
+web/dist
