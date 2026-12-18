@@ -60,6 +60,10 @@ func (f *fakeReindexK8s) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			},
 			"status": map[string]int{"readyReplicas": f.readyReplicas},
 		})
+	case path == "/apis/apps/v1/namespaces/v1/statefulsets/data/scale" && r.Method == http.MethodGet:
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"spec": map[string]int{"replicas": f.stsReplicas},
+		})
 	case path == "/apis/apps/v1/namespaces/v1/statefulsets/data/scale" && r.Method == http.MethodPatch:
 		var payload struct {
 			Spec struct {

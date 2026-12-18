@@ -1507,6 +1507,23 @@ func buildReindexStatus(conn *K8sConnection) (ReindexStatus, error) {
 		Detail: fmt.Sprintf("Found %s with %d replica(s).", statefulSet, status.Replicas),
 	})
 
+	scalePath := fmt.Sprintf(
+		"/apis/apps/v1/namespaces/%s/statefulsets/%s/scale",
+		namespace,
+		statefulSet,
+	)
+	if _, _, err := k8sRequest(conn, http.MethodGet, scalePath, nil); err != nil {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "scale-permission", Label: "Scale permission", Status: "error",
+			Detail: "Cannot read the data StatefulSet scale subresource: " + err.Error(),
+		})
+	} else {
+		status.Checks = append(status.Checks, ReindexCheck{
+			ID: "scale-permission", Label: "Scale permission", Status: "ok",
+			Detail: "The service account can access the data StatefulSet scale subresource.",
+		})
+	}
+
 	volumeClaimTemplate := ""
 	if len(sts.Spec.VolumeClaimTemplates) > 0 {
 		volumeClaimTemplate = sts.Spec.VolumeClaimTemplates[0].Metadata.Name
