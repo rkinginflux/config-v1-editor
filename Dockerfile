@@ -1,29 +1,40 @@
-FROM golang:1.22-alpine AS builder
+FROM golang:1.22-alpine AS api-builder
 WORKDIR /app
 COPY backend/go.mod backend/go.sum backend/main.go ./
 RUN CGO_ENABLED=0 GOOS=linux go build -o config-api main.go
 
+FROM node:22-alpine AS web-builder
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
 FROM nginx:alpine
 
-# Install the Go binary
-COPY --from=builder /app/config-api /usr/local/bin/config-api
-
-# Backend schema (used for dynamic setting catalog + validation)
+# Backend API and schema
+COPY --from=api-builder /app/config-api /usr/local/bin/config-api
 COPY backend/settings_schema.json /settings_schema.json
 
-# Frontend
-COPY index.html /usr/share/nginx/html/index.html
-RUN chmod 644 /usr/share/nginx/html/index.html
+# Frontend (Vite production build)
+COPY --from=web-builder /web/dist /usr/share/nginx/html
 
-# Nginx config — routes /api to Go, rest to static
+# Nginx config — routes /api to Go, serves the SPA for everything else
 RUN printf 'server {\n\
     listen 770;\n\
     root /usr/share/nginx/html;\n\
+    index index.html;\n\
 \n\
     location /api/ {\n\
         proxy_pass http://127.0.0.1:7701;\n\
         proxy_set_header Host $host;\n\
         proxy_set_header X-Real-IP $remote_addr;\n\
+    }\n\
+\n\
+    location /assets/ {\n\
+        try_files $uri =404;\n\
+        expires 1y;\n\
+        add_header Cache-Control "public, immutable";\n\
     }\n\
 \n\
     location / {\n\
